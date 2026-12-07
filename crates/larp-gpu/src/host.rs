@@ -14493,6 +14493,56 @@ fn title_window() -> Option<HWND> {
 /// The window the swap chain shows the picture in; 0 before there is one.
 static SHOWN_IN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// Whether a close request targets the swap chain's window. During startup
+/// or replacement, use the same visible window the presenter would pick.
+pub fn is_title_window(hwnd: *mut std::ffi::c_void) -> bool {
+    matches_title_window(HWND(hwnd), &SHOWN_IN, title_window)
+}
+
+fn matches_title_window(
+    hwnd: HWND,
+    shown: &std::sync::atomic::AtomicUsize,
+    startup_window: impl FnOnce() -> Option<HWND>,
+) -> bool {
+    let recorded = || {
+        let raw = shown.load(Ordering::Acquire);
+        (raw != 0).then_some(HWND(raw as *mut _))
+    };
+    let target = recorded().or_else(|| {
+        let candidate = startup_window();
+        // The renderer can publish a swap chain while EnumWindows runs.
+        recorded().or(candidate)
+    });
+    target == Some(hwnd)
+}
+
+#[test]
+fn close_follows_the_presenter_during_startup_and_window_changes() {
+    use std::sync::atomic::AtomicUsize;
+
+    // Opaque handle values. No window hierarchy or global presenter is needed.
+    let title = HWND(std::ptr::without_provenance_mut(1));
+    let other = HWND(std::ptr::without_provenance_mut(2));
+    let shown = AtomicUsize::new(0);
+    assert!(!matches_title_window(title, &shown, || None));
+    assert!(matches_title_window(title, &shown, || Some(title)));
+    assert!(!matches_title_window(other, &shown, || Some(title)));
+
+    // A newly recorded window takes priority over the startup candidate.
+    assert!(!matches_title_window(other, &shown, || {
+        shown.store(title.0 as usize, Ordering::Release);
+        Some(other)
+    }));
+    let unexpected = || panic!("a recorded HWND should skip enumeration");
+    assert!(matches_title_window(title, &shown, unexpected));
+    assert!(!matches_title_window(other, &shown, unexpected));
+    shown.store(other.0 as usize, Ordering::Release);
+    assert!(!matches_title_window(title, &shown, unexpected));
+    assert!(matches_title_window(other, &shown, unexpected));
+    shown.store(0, Ordering::Release);
+    assert!(matches_title_window(title, &shown, || Some(title)));
+}
+
 /// Client-area dimensions (`[width, height]`) of the window the swap chain presents into.
 pub(crate) fn shown_client_size() -> Option<[u32; 2]> {
     let hwnd = HWND(SHOWN_IN.load(Ordering::Acquire) as *mut _);

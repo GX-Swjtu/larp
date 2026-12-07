@@ -270,15 +270,28 @@ fn detach_ime(hwnd: HWND) {
     }
 }
 
+fn is_close_request(message: u32, wparam: WPARAM) -> bool {
+    message == wm::WM_CLOSE
+        || (message == wm::WM_SYSCOMMAND && wparam & 0xFFF0 == wm::SC_CLOSE as usize)
+}
+
+#[test]
+fn direct_and_system_close_requests_are_recognized() {
+    assert!(is_close_request(wm::WM_CLOSE, 0));
+    assert!(is_close_request(wm::WM_SYSCOMMAND, wm::SC_CLOSE as usize | 1));
+    assert!(!is_close_request(wm::WM_SYSCOMMAND, wm::SC_MINIMIZE as usize));
+    assert!(!is_close_request(wm::WM_NCDESTROY, wm::SC_CLOSE as usize));
+}
+
 extern "system" fn window_proc(
     hwnd: HWND,
     message: u32,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    // A user close (close button, Alt+F4, window or taskbar menu); a
-    // console title never sees one, nor a WM_CLOSE from it.
-    if message == wm::WM_SYSCOMMAND && wparam & 0xFFF0 == wm::SC_CLOSE as usize {
+    // CloseMainWindow sends WM_CLOSE directly. Only the title window should
+    // suspend the title. Let other windows process their own close requests.
+    if is_close_request(message, wparam) && larp_gpu::is_title_window(hwnd) {
         end_title("window closed", Box::new(|| {}));
         return 0;
     }
