@@ -14493,6 +14493,12 @@ fn title_window() -> Option<HWND> {
 /// The window the swap chain shows the picture in; 0 before there is one.
 static SHOWN_IN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// Only the swap chain window owns the title's lifetime. Other windows can
+/// receive WM_CLOSE without ending the game.
+pub fn is_present_window(hwnd: *mut std::ffi::c_void) -> bool {
+    !hwnd.is_null() && SHOWN_IN.load(Ordering::Acquire) == hwnd as usize
+}
+
 /// Client-area dimensions (`[width, height]`) of the window the swap chain presents into.
 pub(crate) fn shown_client_size() -> Option<[u32; 2]> {
     let hwnd = HWND(SHOWN_IN.load(Ordering::Acquire) as *mut _);

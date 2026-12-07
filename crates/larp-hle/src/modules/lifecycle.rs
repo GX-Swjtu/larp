@@ -270,15 +270,29 @@ fn detach_ime(hwnd: HWND) {
     }
 }
 
+fn closes_title(message: u32, wparam: WPARAM, present_window: bool) -> bool {
+    (message == wm::WM_SYSCOMMAND && wparam & 0xFFF0 == wm::SC_CLOSE as usize)
+        || (message == wm::WM_CLOSE && present_window)
+}
+
+#[test]
+fn direct_close_only_suspends_the_present_window() {
+    assert!(closes_title(wm::WM_CLOSE, 0, true));
+    assert!(!closes_title(wm::WM_CLOSE, 0, false));
+    assert!(closes_title(wm::WM_SYSCOMMAND, wm::SC_CLOSE as usize | 1, true));
+    assert!(!closes_title(wm::WM_SYSCOMMAND, wm::SC_MINIMIZE as usize, true));
+    assert!(!closes_title(wm::WM_NCDESTROY, 0, true));
+}
+
 extern "system" fn window_proc(
     hwnd: HWND,
     message: u32,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    // A user close (close button, Alt+F4, window or taskbar menu); a
-    // console title never sees one, nor a WM_CLOSE from it.
-    if message == wm::WM_SYSCOMMAND && wparam & 0xFFF0 == wm::SC_CLOSE as usize {
+    // CloseMainWindow and some front ends send WM_CLOSE directly. Forwarding
+    // it can destroy the window while the title and its audio keep running.
+    if closes_title(message, wparam, message == wm::WM_CLOSE && larp_gpu::is_present_window(hwnd)) {
         end_title("window closed", Box::new(|| {}));
         return 0;
     }
