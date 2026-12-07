@@ -13761,6 +13761,9 @@ mod meter_tests {
     /// finds a second gone by, and `since_logged` since the last logged line.
     fn second(meter: &mut Meter, hwnd: HWND, frames: u32, since_logged: Duration) {
         for _ in 1..frames {
+            // Sampling the previous second can itself take a second on a
+            // cold adapter. Only the last frame should end this test interval.
+            meter.since = std::time::Instant::now();
             meter.frame(hwnd);
         }
         let now = std::time::Instant::now();
@@ -13995,6 +13998,8 @@ mod meter_tests {
             }
             second(&mut meter, hwnd, 30, Duration::ZERO);
             lines.lock().unwrap().clear();
+            // Simulate a slow previous report without making the test sleep.
+            meter.since -= Duration::from_secs(1);
             // Taken every second: 20 passes over the 10 frames of the last.
             CARD_PASSES[0].fetch_add(20, Ordering::Relaxed);
             second(&mut meter, hwnd, 10, Duration::from_secs(5));
