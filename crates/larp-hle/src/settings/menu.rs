@@ -71,7 +71,9 @@ impl Swallow {
     }
 
     fn any_held(&self, held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
-        (held & self.actions) != 0
+        // Directions also come from the analog stick. Physical D-pad buttons
+        // and arrow keys are already tracked by their own bits and key codes.
+        (held & self.actions & !DIRECTIONS) != 0
             || (pad_buttons & self.pad_buttons) != 0
             || self.vks.iter().any(|vk| raw_vks.contains(vk))
     }
@@ -388,8 +390,9 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
     if let Some((started, until)) = s.menu.dialog_release {
         let dialog_held = held != 0 || pad_buttons != 0 || !raw_vks.is_empty();
         s.menu.dialog_release = release_step_bounded(started, until, now, dialog_held).map(|next| (started, next));
-        // Whatever was down at the end counts as released: nothing fires from it.
-        s.menu.held = if s.menu.dialog_release.is_some() { held } else { 0 };
+        // The wait can end by the cap with a key still down: remember it as
+        // held, so the next poll does not take it for a fresh press.
+        s.menu.held = held;
         return true;
     }
     // While listening for a keybind press, capture the next keyboard key.
@@ -633,8 +636,9 @@ fn control_choice_count(row: ControlRow) -> usize {
         ControlRow::Enabled
         | ControlRow::InvertY
         | ControlRow::WheelInvert
-        | ControlRow::KeyboardDriving => 2,
-        ControlRow::VehicleAutoCenter | ControlRow::ResetDefaults | ControlRow::Profile => 3,
+        | ControlRow::KeyboardDriving
+        | ControlRow::ResetDefaults => 2,
+        ControlRow::VehicleAutoCenter | ControlRow::Profile => 3,
         ControlRow::Sensitivity => SENS_STEPS.len(),
         ControlRow::Bind(_) => 0,
     }
@@ -656,7 +660,7 @@ fn control_current_edit_idx(row: ControlRow) -> usize {
             mouse::AutoCenterMode::On => 2,
         },
         ControlRow::KeyboardDriving => usize::from(mouse::keyboard_driving_wanted()),
-        ControlRow::ResetDefaults => 0, // 0 = cancel, 1 = Standard, 2 = Standard FPS
+        ControlRow::ResetDefaults => 0,
         ControlRow::Bind(_) => 0,
     }
 }
@@ -688,8 +692,7 @@ fn control_edit_choice_text(row: ControlRow, idx: usize) -> String {
         },
         ControlRow::Sensitivity => format!("{:.2}", SENS_STEPS[idx.min(SENS_STEPS.len() - 1)]),
         ControlRow::ResetDefaults => match idx {
-            1 => "Standard PC".to_owned(),
-            2 => "Standard FPS".to_owned(),
+            1 => "Classic PC".to_owned(),
             _ => "cancel".to_owned(),
         },
         ControlRow::Bind(_) => String::new(),
@@ -783,13 +786,7 @@ fn apply_control_edit(s: &mut State, row: ControlRow, idx: usize) {
         ControlRow::ResetDefaults => match idx {
             1 => mouse::reset_defaults().map(|p| {
                 format!(
-                    "Reset all controls to Standard PC defaults ({}).",
-                    p.file_name().unwrap_or_default().to_string_lossy()
-                )
-            }),
-            2 => mouse::reset_standard_fps().map(|p| {
-                format!(
-                    "Applied Standard FPS preset (crouch=Shift, sprint=Ctrl; {}).",
+                    "Reset all controls to Classic PC defaults ({}).",
                     p.file_name().unwrap_or_default().to_string_lossy()
                 )
             }),
@@ -810,8 +807,7 @@ fn apply_control_edit(s: &mut State, row: ControlRow, idx: usize) {
     }
 }
 
-/// Changes keyboard driving from either menu style. The hook reads this
-/// preference at title startup, so the row is marked as restart-required.
+/// Changes keyboard driving from either menu style. It applies at once.
 pub(super) fn set_keyboard_driving(s: &mut State, on: bool) {
     apply_control_edit(s, ControlRow::KeyboardDriving, usize::from(on));
 }
@@ -1004,13 +1000,17 @@ pub(super) fn setting_about(def: &larp_game::settings::Setting) -> &str {
     larp_core::i18n::lookup(&key).unwrap_or(def.about)
 }
 
+/// The tabs' names, as message keys. The Controls tab shares its name with
+/// the new look's (`look.tab.controls`), which every locale translates.
+const PAGE_NAMES: [&str; 3] = [
+    "menu.page.picture",
+    "look.tab.controls",
+    "menu.page.untested",
+];
+
 fn title_row(page: usize) -> Row {
     let mut title = vec![span(1, larp_core::i18n::text("menu.title"), Tone::Heading)];
-    let page_names = [
-        larp_core::i18n::text("menu.page.picture"),
-        larp_core::i18n::lookup("menu.page.controls").unwrap_or("Controls"),
-        larp_core::i18n::text("menu.page.untested"),
-    ];
+    let page_names = PAGE_NAMES.map(larp_core::i18n::text);
     let tabs_width: u16 = page_names
         .iter()
         .map(|name| larp_core::i18n::display_width(name) as u16 + 4)
@@ -1037,7 +1037,7 @@ fn control_row_info(item: ControlRow) -> (&'static str, String, &'static str, &'
             "Controls profile",
             mouse::profile().label().to_owned(),
             "preset",
-            "Modern PC = the built-in layout, Classic PC = traditional PC action layout. Picking one replaces every binding; changing even one binding turns it into Custom.",
+            "Classic PC is the default. Shift runs, Ctrl crouches, and middle click switches panels while Tab is held. Picking a preset replaces every binding.",
         ),
         ControlRow::Enabled => (
             "Mouse & keyboard",
@@ -1084,11 +1084,8 @@ fn control_row_info(item: ControlRow) -> (&'static str, String, &'static str, &'
         ControlRow::KeyboardDriving => (
             larp_core::i18n::text("controls.keyboard_driving.label"),
             larp_core::i18n::text(if mouse::keyboard_driving_wanted() { "menu.choice.on" } else { "menu.choice.off" }).to_owned(),
-            if mouse::keyboard_driving_wanted() == crate::vehicle::keyboard_driving() {
-                "now"
-            } else {
-                "restart"
-            },
+            // (Never "restart": it applies at once, or this build of the title does not have it.)
+            "now",
             larp_core::i18n::text("controls.about.keyboard_driving"),
         ),
         ControlRow::Bind(i) => {
@@ -1099,7 +1096,7 @@ fn control_row_info(item: ControlRow) -> (&'static str, String, &'static str, &'
             "Reset / Preset",
             "choose...".to_owned(),
             "action",
-            "Reset to Standard PC defaults or apply Standard FPS preset (crouch=Shift, sprint=Ctrl).",
+            "Reset to the Classic PC layout and default mouse settings.",
         ),
     }
 }
@@ -1236,7 +1233,7 @@ fn show_controls(s: &State) {
 
 /// The menu as it stands, shown from the next present: the new look, or
 /// the classic panel if it is chosen or the new look cannot be painted.
-fn show(s: &State) {
+fn show(s: &mut State) {
     if !classic(s) && super::look::show(s) {
         return;
     }
@@ -1400,6 +1397,21 @@ fn show_classic(s: &State) {
 }
 
 #[cfg(test)]
+mod page_name_tests {
+    use super::PAGE_NAMES;
+
+    #[test]
+    fn every_tab_name_is_a_message_the_locales_have() {
+        for key in PAGE_NAMES {
+            assert!(
+                larp_core::i18n::lookup(key).is_some(),
+                "{key} is in no locale"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
 mod release_tests {
     use super::*;
 
@@ -1500,5 +1512,51 @@ mod swallow_tests {
         let sw = Swallow::start(TOGGLE, 0, &[0x79], t0);
         assert!(sw.active(TOGGLE, 0, &[0x79], t0 + Duration::from_secs(1)));
         assert!(!sw.active(TOGGLE, 0, &[0x79], t0 + SWALLOW_MAX));
+    }
+}
+
+#[cfg(test)]
+mod dialog_cap_tests {
+    use super::*;
+
+    fn install(menu: Menu) {
+        *super::super::state() = Some(super::super::State {
+            path: std::path::PathBuf::new(),
+            file: super::super::file::File::parse(""),
+            opts: vec![],
+            menu,
+            manager: None,
+            live: false,
+            applied: false,
+        });
+    }
+
+    fn take_state() -> super::super::State {
+        let s = super::super::state().take().expect("the installed state");
+        super::super::set_menu_open(false);
+        s
+    }
+
+    /// The wait after the dialog ends at its cap while a key is still down:
+    /// that key was never released, so the polls after it must not read it as
+    /// a new press.
+    #[test]
+    fn a_key_still_held_when_the_dialog_wait_hits_its_cap_does_not_fire() {
+        let _held = super::super::test_globals();
+        for (action, vks) in [(TOGGLE, &[0x79u8][..]), (CONFIRM, &[0x0Du8][..])] {
+            let mut menu = Menu::default();
+            let now = Instant::now();
+            let started = now - SWALLOW_MAX - Duration::from_millis(1);
+            menu.dialog_release = Some((started, now));
+            menu.held = action;
+            install(menu);
+            // Past the cap on the first poll, the key down through both.
+            input_with_state(action, 0, vks);
+            input_with_state(action, 0, vks);
+            let s = take_state();
+            assert_eq!(s.menu.held, action, "a held key was forgotten");
+            assert!(!s.menu.open, "a held key opened the menu: {action:#x}");
+            assert!(s.menu.dialog_release.is_none());
+        }
     }
 }
